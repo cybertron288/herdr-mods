@@ -78,5 +78,8 @@ Herdr can't see inside Claude Code, so Claude Code plugins report to it:
 
 Whether the router plugin is enabled is read from `~/.claude/settings.json`.
 
+For a pane on another machine, the bar reads these files from that machine, every 8 s while the
+window is visible. Install the plugin on each machine where you run Claude Code.
+
 The plugin draws nothing in Claude's own window by default. Its line under the prompt can
 be turned on for plain terminals; see its [README](claude-plugin).

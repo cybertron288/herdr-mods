@@ -72,8 +72,9 @@ Refresh:
 - Git status loads when the focused folder or machine changes, and every 8 seconds.
 - For a local folder, the mod also watches the repo's top folder with `watchFolder` and reloads on any change. Reloads do not overlap; one queued request runs after the current one.
 - The Claude file is re-read when the focused terminal changes, and whenever either state folder changes.
-- `~/.claude/settings.json` is re-read every 30 seconds.
-- Claude chips, and Claude and router file reads, apply only to a local pane that runs Claude Code. Any other pane clears them. Terminal ids with a `/` (remote) are skipped.
+- `~/.claude/settings.json` is re-read every 30 seconds, and when the focused machine changes.
+- Claude chips, and Claude and router file reads, apply only to a pane that runs Claude Code. Any other pane clears them.
+- For a terminal on another machine (`machine/id`), the same files are read from that machine with `readTextFile(path, { on })`, every 8 seconds while the window is visible, because `watchFolder` is local only. If the machine drops out, the last numbers stay and the card shows their age.
 
 Outside a git repo, the git chips vanish. The branch chip then falls back to the pane's or space's `branch` if Herdr has one.
 
@@ -109,11 +110,12 @@ git --no-optional-locks -c core.fsmonitor=false status --porcelain=v1 -z -b --un
 git --no-optional-locks -c core.fsmonitor=false rev-list --walk-reflogs --count refs/stash
 git push | git pull --ff-only | git fetch      # only from the menu
 mkdir -p ~/.local/state/herdr-session-bar ~/.local/state/herdr-model-router
+sh -c 'printf %s "$HOME"'                      # once per other machine, to find its home folder
 ```
 
 Counting: a status record starting `##` gives branch, upstream, `ahead N` and `behind N`. Every other record counts as changed. `??` counts as untracked and stops there. Two-letter codes with a `U`, plus `AA` and `DD`, count as conflicts. Others with a non-space first letter count as staged.
 
-Files read outside the mod folder:
+Files read outside the mod folder, on the machine the focused terminal runs on:
 
 - `~/.claude/settings.json` (`enabledPlugins`, key starting `cc-model-router@`).
 - `~/.local/state/herdr-session-bar/<terminal>.json` (from the Claude Code plugin below).
