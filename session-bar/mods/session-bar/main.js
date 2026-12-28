@@ -2,20 +2,29 @@
 // its branch, and git chips (↑ to push, ↓ to pull, changed, staged, conflicts, stashes).
 // Right, while the focused pane runs Claude Code: model, effort, context window and the
 // ctx / 5h / 7d meters, which this mod's Claude Code plugin (session-bar/claude-plugin in herdr-mods) writes to
-// ~/.local/state/herdr-session-bar/<terminal>.json.
+// ~/.local/state/herdr-session-bar/<terminal>.json on the machine the terminal runs on.
 // Chips act: changed opens filetree's Changed view, ↑ ↓ open a push / pull menu, the
 // Claude chips open a card with every number. Colors come from theme().
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, home, layout, props, run, notify, openOverlay, closeOverlay, setShared } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, home, layout, props, run, notify, openOverlay, closeOverlay, setShared, window } from "herdr";
 
 const NAME = "session-bar";
 const ICON = (name) => `mods/${NAME}/${name}.svg`;
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
 const METER = { ctx: "ansi6", "5h": "ansi5", "7d": "ansi2" };
-const infoDir = () => `${home()}/.local/state/herdr-session-bar`;
+const INFO = ".local/state/herdr-session-bar";
+const infoDir = () => `${home()}/${INFO}`;
 // cc-model-router (a Claude Code plugin) writes its switch here, one file per terminal.
-const routerDir = () => `${home()}/.local/state/herdr-model-router`;
+const ROUTER = ".local/state/herdr-model-router";
+const routerDir = () => `${home()}/${ROUTER}`;
+
+const parse = (text) => { try { return JSON.parse(text ?? "null"); } catch { return null; } };
+// "vps/t7" → on "vps", id "t7"; a bare id is a terminal of this computer.
+function address(terminal) {
+  const cut = terminal.indexOf("/");
+  return cut < 0 ? { on: null, id: terminal } : { on: terminal.slice(0, cut), id: terminal.slice(cut + 1) };
+}
 
 function where() {
   const f = focused(), space = spaces().find((s) => s.active);
@@ -96,7 +105,11 @@ export default class SessionBar extends View {
     this.popup = props()?.popup ?? null;
     if (this.popup) return;
     this.git = null; this.info = null; this.width = 1000;
-    cx.timer.every(8000, (cx) => this.refresh(cx));
+    cx.timer.every(8000, (cx) => {
+      this.refresh(cx);
+      // Folders on other machines can't be watched, so their Claude numbers are read here.
+      if (window()?.visible && where().terminal?.includes("/")) this.readInfo(cx);
+    });
     this.watchInfo(cx);
   }
 
@@ -154,27 +167,55 @@ export default class SessionBar extends View {
   }
 
   readPlugin(cx) {
+    const { terminal } = where();
+    const on = terminal ? address(terminal).on : null;
     cx.spawn(async (cx) => {
       let enabled = null;
       try {
-        const plugins = JSON.parse((await readTextFile(`${home()}/.claude/settings.json`)) ?? "{}").enabledPlugins ?? {};
+        const dir = on ? await this.homeOf(on) : home();
+        const plugins = JSON.parse((await readTextFile(`${dir}/.claude/settings.json`, { on })) ?? "{}").enabledPlugins ?? {};
         const key = Object.keys(plugins).find((k) => k.startsWith("cc-model-router@"));
         enabled = key ? plugins[key] === true : null;
       } catch {}
+      const now = where().terminal;
+      if ((now ? address(now).on : null) !== on) return;
       if (enabled !== this.routerPlugin) { this.routerPlugin = enabled; cx.notify(); }
     });
   }
 
+  // Another machine's home folder, asked once per machine.
+  async homeOf(on) {
+    this.homes ??= {};
+    if (!this.homes[on]) {
+      const r = await exec("sh", ["-c", 'printf %s "$HOME"'], { on, timeout: 8000 });
+      if (r.code !== 0 || !r.stdout) throw new Error(`no home on ${on}`);
+      this.homes[on] = r.stdout;
+    }
+    return this.homes[on];
+  }
+
   readInfo(cx) {
     const { terminal, pane } = where();
-    if (!terminal || terminal.includes("/") || !isClaude(pane)) { if (this.info || this.router) { this.info = null; this.router = null; cx.notify(); } return; }
+    if (!terminal || !isClaude(pane)) { if (this.info || this.router) { this.info = null; this.router = null; cx.notify(); } return; }
+    if (this.reading === terminal) { this.readAgain = true; return; }
+    this.reading = terminal;
     cx.spawn(async (cx) => {
-      let info = null, router = null;
-      try { info = JSON.parse((await readTextFile(`${infoDir()}/${terminal}.json`)) ?? "null"); } catch {}
-      try { router = JSON.parse((await readTextFile(`${routerDir()}/${terminal}.json`)) ?? "null"); } catch {}
-      if (where().terminal !== terminal) return;
-      this.info = info; this.router = router?.ended ? null : router;
-      cx.notify();
+      try {
+        const { on, id } = address(terminal);
+        const dir = on ? await this.homeOf(on) : home();
+        const get = (folder) => readTextFile(`${dir}/${folder}/${id}.json`, { on }).then(parse);
+        const [info, router] = await Promise.all([get(INFO), get(ROUTER)].map((p) => p.catch(() => undefined)));
+        // A machine that dropped out keeps the last numbers; the card says how old they are.
+        if (where().terminal !== terminal || info === undefined) return;
+        this.info = info; this.router = !router || router.ended ? null : router;
+        cx.notify();
+      } catch {} finally {
+        if (this.reading === terminal) {
+          this.reading = null;
+          // The file changed while it was being read: read it once more.
+          if (this.readAgain) { this.readAgain = false; this.readInfo(cx); }
+        }
+      }
     });
   }
 
@@ -266,7 +307,9 @@ export default class SessionBar extends View {
     const t = theme(), w = where();
     const key = JSON.stringify([w.cwd, w.on]);
     if (key !== this.key) { this.key = key; this.git = null; this.refresh(cx); }
-    if (w.terminal !== this.infoFor) { this.infoFor = w.terminal; this.info = null; this.readInfo(cx); }
+    if (w.terminal !== this.infoFor) { this.infoFor = w.terminal; this.info = null; this.router = null; this.readInfo(cx); }
+    const machine = w.terminal ? address(w.terminal).on : null;
+    if (machine !== this.pluginFor) { this.pluginFor = machine; this.routerPlugin = null; this.readPlugin(cx); }
     const R = frameRadius(), g = this.git, i = this.info, wide = this.width >= 900, mid = this.width >= 620;
     const ink = t.accent, name = folderName(w.cwd);
     const branch = g?.branch ?? w.pane?.branch ?? w.space?.branch ?? null;
